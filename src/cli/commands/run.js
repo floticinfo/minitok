@@ -140,7 +140,7 @@ async function cmdRun(task, opts = {}) {
       // A run delegation token (extension-host admin run) is bound to the runId
       // by the issuing server, so the preflight passes the id along for the
       // binding check. The id also keys trial idempotency further below.
-      try { gate = await authorizeEntitlement({ serverUrl: opts.serverUrl || resolveServerUrl(), entitlementDir: opts.entitlementDir, delegationRunIds: [ensureRunId(opts)] }); }
+      try { gate = await authorizeEntitlement({ serverUrl: opts.server || opts.serverUrl || resolveServerUrl(), entitlementDir: opts.entitlementDir, delegationRunIds: [ensureRunId(opts)] }); }
       catch (error) { printError(`Entitlement check failed: ${error instanceof Error ? error.message : String(error)}`); return 1; }
       if (!gate.allowed) {
         printError(`Entitlement ${gate.state}: ${gate.message}`);
@@ -221,7 +221,7 @@ async function cmdRun(task, opts = {}) {
     // server-side trial quota because it does not apply repository changes.
     if (!opts.dryRun && opts.trialEntitlement && !opts.trialRunConsumed) {
       const trialResult = await consumeTrialRun({
-        serverUrl: opts.serverUrl || resolveServerUrl(),
+        serverUrl: opts.server || opts.serverUrl || resolveServerUrl(),
         entitlementDir: opts.entitlementDir,
         _loadArtifact: () => new EntitlementStore(opts.entitlementDir).load(),
         idempotencyKey: opts.runId,
@@ -246,7 +246,7 @@ async function cmdRun(task, opts = {}) {
       authorization: preflightAuthorized ? PREAUTHORIZED : opts.authorization,
       trialEntitlement: opts.trialEntitlement === true,
       trialRunConsumed: opts.trialRunConsumed === true,
-      serverUrl: opts.serverUrl || resolveServerUrl(),
+      serverUrl: opts.server || opts.serverUrl || resolveServerUrl(),
       dryRun: opts.dryRun,
       // Approval and cancellation options must reach the pipeline. They were
       // parsed by the CLI and then dropped here, so the documented
