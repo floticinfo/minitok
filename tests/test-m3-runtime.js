@@ -349,7 +349,7 @@ describe("M3 HTTP Server", () => {
 describe("M3 MCP Tools", () => {
   it("defines the current MCP tool surface, including the minitok_task facade", () => {
     const tools = getToolDefinitions();
-    assert.equal(tools.length, 22);
+    assert.equal(tools.length, 26);
     assert.ok(tools.some(tool => tool.name === "minitok_task"));
     const names = tools.map(t => t.name);
     for (const name of ["minitok_discover", "minitok_goal_start", "minitok_goal_status", "minitok_goal_continue", "minitok_goal_pause", "minitok_goal_resume", "minitok_goal_cancel"]) assert.ok(names.includes(name));

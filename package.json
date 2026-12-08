@@ -114,14 +114,16 @@
       "@ai-sdk/provider-utils": {
         "undici": "^8.10.1"
       }
-    }
+    },
+    "zod": "^4.6.6",
+    "cross-spawn": "^7.1.0"
   },
   "dependencies": {
     "commander": "^12.0.0",
     "js-yaml": "^4.3.2",
     "undici": "^8.10.1",
-    "@cline/sdk": "^0.0.83",
-    "zod": "^3.25.76"
+    "@cline/sdk": "^0.2.2",
+    "zod": "^4.6.6"
   },
   "files": [
     "bin/",

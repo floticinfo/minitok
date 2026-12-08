@@ -172,7 +172,8 @@ describe("stdio run registry and scopes", () => {
       assert.ok(tools.length > 0, "read scope must expose read-only tools");
       assert.equal(tools.some(tool => tool.name === "minitok_run"), false);
       assert.equal(tools.some(tool => tool.name === "minitok_task"), false);
-      assert.equal(tools.every(tool => ["minitok_discover", "minitok_run_list", "minitok_run_get", "minitok_goal_status", "minitok_knowledge_query", "minitok_analyze_failures", "minitok_recommend_policy", "minitok_compact_context", "minitok_collect_evidence", "minitok_status"].includes(tool.name)), true);
+      assert.equal(tools.some(tool => tool.name === "tossinvest_escalate"), false, "write-scope add-on tool must stay hidden under read");
+      assert.equal(tools.every(tool => ["minitok_discover", "minitok_run_list", "minitok_run_get", "minitok_goal_status", "minitok_knowledge_query", "minitok_analyze_failures", "minitok_recommend_policy", "minitok_compact_context", "minitok_collect_evidence", "minitok_status", "tossinvest_status", "tossinvest_lifecycle_list", "tossinvest_goal_bridge_state"].includes(tool.name)), true);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
