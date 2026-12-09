@@ -3,7 +3,7 @@
   "displayName": "minitok",
   "description": "Verified coding workflows for the terminal",
   "publisher": "Flotic",
-  "version": "0.3.34",
+  "version": "0.3.35",
   "minitok": {
     "cliPackage": "@flotic/minitok",
     "cliVersion": "1.5.7"
@@ -11,7 +11,6 @@
   "author": "Flotic",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "media/minitok.png",
-  "preview": true,
   "galleryBanner": {
     "color": "#013DCF",
     "theme": "dark"

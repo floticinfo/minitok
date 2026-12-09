@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.5.8 - 2026-12-10
+
+### Changed
+
+- Extension: version bumped to 0.3.35 and `preview` flag removed for General Availability on VS Code Marketplace.
+
 ## 1.5.7 - 2026-12-09
 
 ### Changed
