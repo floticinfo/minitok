@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.5.7 - 2026-12-09
+
+### Changed
+
+- Version metadata synchronized to 1.5.7 across `server.json`, `mcp-marketplace.json`, the extension runtime, and release docs.
+- Extension: version bumped to 0.3.34 and the VSIX rebuilt from the verified stage 07 tree (HTTP MCP security, production deploy baseline).
+
 ## 1.5.3 - 2026-10-06
 
 ### Fixed
