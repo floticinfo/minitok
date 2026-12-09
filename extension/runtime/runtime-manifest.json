@@ -1,7 +1,7 @@
 {
   "source": "canonical-root-src",
   "cliPackage": "@flotic/minitok",
-  "cliVersion": "1.5.1",
+  "cliVersion": "1.5.7",
   "entry": "src/runtime/stdio-entry.js",
   "files": [
     "auth/aliases.js",
@@ -409,8 +409,8 @@
       "embedded": "d0615dfc63e0a954c5e6fed98e7b82fb2d4dba5905029f7ed667e0351c8d423a"
     },
     "mcp/tools.js": {
-      "source": "15087ac04c024df11aba6fbc08caaf306ba17ffe9b8a08287b8f92b48a418070",
-      "embedded": "15087ac04c024df11aba6fbc08caaf306ba17ffe9b8a08287b8f92b48a418070"
+      "source": "f583273bdea30f972a49dab9f024e735cc69194f9228b82e935b8573580dd68f",
+      "embedded": "f583273bdea30f972a49dab9f024e735cc69194f9228b82e935b8573580dd68f"
     },
     "pipeline/authorization.js": {
       "source": "56140301e1799a5444a6b7fc57e75d5aff461fd53a65f54ed90c76f4c9ec5be9",

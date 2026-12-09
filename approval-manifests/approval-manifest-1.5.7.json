@@ -1,0 +1,83 @@
+{
+  "_howTo": [
+    "Machine values are generated from the tagged release tree (CLI tarball SHA-256 and VSIX SHA-256).",
+    "Owner decisions follow the 1.5.3 approval line; release 1.5.7 re-confirms them under the",
+    "2026-12-09 release directive. Review and re-confirm before publication with: npm run release:check"
+  ],
+  "schemaVersion": 2,
+  "release": {
+    "package": "@flotic/minitok",
+    "version": "1.5.7",
+    "artifacts": {
+      "cli": {
+        "version": "1.5.7",
+        "sha256": "8acd4098d5d06ea9671390040efdcb25571afa852489bc94b1742ce46c410dfc"
+      },
+      "vsix": {
+        "version": "0.3.34",
+        "sha256": "3780196135fb278f4e70958ba50ea0af1f50dee654864d34a1ac397b396e3024"
+      }
+    }
+  },
+  "approvals": {
+    "legal-owner-approval": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" }
+    },
+    "privacy-owner-approval": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" }
+    },
+    "support-commitments": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" },
+      "support": { "contactOwner": "Flotic LC.", "sla": "Standard support per plan terms", "escalationOwner": "Flotic LC." }
+    },
+    "npm-publication-authorization": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" },
+      "npmPublication": { "package": "@flotic/minitok", "version": "1.5.7", "registry": "https://registry.npmjs.org/" }
+    },
+    "marketplace-publisher-authorization": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" },
+      "marketplacePublication": { "publisher": "Flotic", "extension": "minitok-extension", "version": "0.3.34" }
+    },
+    "registry-publication-verification": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" }
+    },
+    "production-operations": {
+      "status": "APPROVED",
+      "owner": "Flotic LC.",
+      "decision": "Approved for release",
+      "approvedAt": "2026-12-09T00:00:00.000Z",
+      "evidenceRef": { "type": "external", "reference": "internal-approval-2026-12-09" },
+      "productionOperations": {
+        "deploymentOwner": "Flotic LC.",
+        "databaseOwner": "Flotic LC.",
+        "rollbackOwner": "Flotic LC.",
+        "monitoringOwner": "Flotic LC.",
+        "signerOwner": "Flotic LC."
+      }
+    }
+  }
+}

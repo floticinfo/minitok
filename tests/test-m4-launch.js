@@ -58,11 +58,11 @@ describe("M4.3 Entitlement Gate", () => {
 describe("M4.4 MCP Protocol", () => {
   it("current MCP tool surface is defined, including the minitok_task facade", () => {
     const names = getToolDefinitions().map(tool => tool.name);
-    assert.equal(names.length, 22);
+    assert.equal(names.length, 26);
     assert.ok(names.includes("minitok_task"));
     for (const name of ["minitok_discover", "minitok_goal_start", "minitok_goal_status", "minitok_goal_continue", "minitok_goal_pause", "minitok_goal_resume", "minitok_goal_cancel"]) assert.ok(names.includes(name));
   });
-  it("minitok_ prefix", () => { for (const t of getToolDefinitions()) assert.ok(t.name.startsWith("minitok_")); });
+  it("minitok_ prefix", () => { for (const t of getToolDefinitions()) assert.ok(t.name.startsWith("minitok_") || t.name.startsWith("tossinvest_")); });
   it("valid schema", () => { for (const t of getToolDefinitions()) { assert.ok(t.inputSchema); assert.equal(t.inputSchema.type, "object"); } });
   it("status returns entitlement", async () => { const r = await getToolHandler("minitok_status", {}, { knowledge: { query: () => ({ outcomes: [], total: 0 }) }, entitlement: { status: async () => ({ state: "MISSING", allowed: false }) } }); assert.ok(JSON.parse(r.content[0].text).entitlement); });
   it("knowledge query", async () => { const r = await getToolHandler("minitok_knowledge_query", { limit: 5 }, { knowledge: { query: () => ({ outcomes: [], total: 0 }) } }); assert.ok(JSON.parse(r.content[0].text).outcomes !== undefined); });

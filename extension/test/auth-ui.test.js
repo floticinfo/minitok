@@ -77,9 +77,10 @@ test("entitlement gates execution controls and explains access state", () => {
   assert.match(html, /id="run"[^>]*disabled/);
   assert.match(html, /run\.disabled=!entitled/);
   assert.match(html, /Signed in, but this account is not entitled/);
-  assert.match(html, /Activate or manage your plan/);
+  assert.match(html, /Link a license key or get a plan/);
   assert.match(html, /const notEntitled=state==='not-entitled'/);
-  assert.match(html, /id="activateButton"[^>]*hidden/);
+  assert.match(html, /id="activateRow" hidden/);
+  assert.match(html, /id="activateButton"/);
   assert.match(html, /command:"activate"/);
 });
 
@@ -130,7 +131,7 @@ test("the panel task listener ignores auth-state traffic", () => {
   // auth-state carries no result text; without this guard the auth gate's own reply
   // blanks the status line with undefined and steals focus from the sign-in button.
   const html = panel();
-  assert.match(html, /window\.addEventListener\('message',e=>\{const m=e\.data;if\(m\.type!=='result'\)return;/);
+  assert.match(html, /window\.addEventListener\('message',e=>\{const m=e\.data;if\(m\.type==='mcp'\)\{/);
 });
 
 test("extension-side auth status always settles with an auth-state post", () => {
@@ -188,7 +189,10 @@ test("error paths route their message through showToast", () => {
   assert.match(html, /m\.ok===false\)showToast\('Run failed|userMessage/);
   // Previously invisible messages now reach the user: mcp-connect and summary had no
   // render path, and info/activation/update-result only wrote into the settings card.
-  assert.match(html, /m\.type==='mcp-connect'\)\{showToast\(/);
+  // The single mcp-connect handler lives in the auth listener and owns both the
+  // pending state and the outcome, so the badge reflects a connect in flight.
+  assert.match(html, /m\.type==='mcp-connect'\)\{const badge=document\.getElementById\('mcpBadge'\);if\(m\.pending\)/);
+  assert.match(html, /if\(m\.ok\)\{showToast\(m\.text\|\|'MCP connected\.','info'\);vscode\.postMessage\(\{command:'mcp-status'\}\)\}/);
   assert.match(html, /m\.type==='summary'\)\{if\(m\.text\)showToast\(/);
   assert.match(html, /m\.type==='info'\)\{[^}]*showToast\(m\.text,'info'\)/);
   assert.match(html, /m\.type==='activation'\)\{[^}]*showToast\(m\.text,'info'\)/);
@@ -324,7 +328,7 @@ test("sidebar run/dry restore after run end still respects not-entitled state (B
   assert.equal(
     (html.match(/run\.disabled=dry\.disabled=!entitledNow/g) || []).length,
     3,
-    "result, stopped and timeout handlers must all gate the restore on entitledNow"
+    "the stopped, timeout and result handlers must all gate the restore on entitledNow"
   );
 
   const view = runWebview(html, [0, 1], ["loading", "authGate", "app", "logoutButton", "loginForm", "authPrompt", "authError", "run", "dry", "mcpBadge", "activateButton", "stop", "stage", "task", "state", "evidence"]);
@@ -346,12 +350,12 @@ test("sidebar run/dry restore after run end still respects not-entitled state (B
 test("sidebar not-entitled auth-state toasts exactly once (B2 regression)", () => {
   // The authMsg branch and a dedicated not-entitled branch both toasted, so a
   // signed-in-but-not-entitled user saw the same message twice.
-  const view = runWebview(sidebar(), [0, 1], ["loading", "authGate", "app", "logoutButton", "loginForm", "authPrompt", "authError", "run", "dry", "mcpBadge", "activateButton"]);
+  const view = runWebview(sidebar(), [0, 1], ["loading", "authGate", "app", "logoutButton", "loginForm", "authPrompt", "authError", "run", "dry", "mcpBadge", "activateButton", "activateRow", "bindPanel", "bindKeyInput"]);
   view.dispatch({ type: "auth-state", authenticated: true, entitled: false });
   assert.equal(view.toasts.length, 1, "not-entitled state must toast exactly once");
   assert.equal(view.toasts[0].kind, "error");
-  assert.match(view.toasts[0].text, /not entitled|Activate or manage your plan/, "the single toast must still explain the not-entitled state");
-  assert.equal(view.els.get("activateButton").hidden, false, "the activate CTA stays visible for not-entitled users");
+  assert.match(view.toasts[0].text, /not entitled|Link a license key or get a plan/, "the single toast must still explain the not-entitled state");
+  assert.equal(view.els.get("activateRow").hidden, false, "the key/billing CTA row stays visible for not-entitled users");
 
   view.toasts.length = 0;
   view.dispatch({ type: "auth-state", authenticated: true, entitled: false, text: "Plan expired" });

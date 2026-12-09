@@ -44,11 +44,12 @@ const run_process_1 = require("./run-process");
 const os = __importStar(require("node:os"));
 const node_crypto_1 = require("node:crypto");
 const workspace_1 = require("./workspace");
+const mcp_1 = require("./mcp");
 const entitlement_1 = require("./entitlement");
-const entitlement_2 = require("./entitlement");
-const entitlement_cache_1 = require("./entitlement-cache");
+// activateWithServer, statusEntitlementSession, refreshEntitlementSession, deactivateEntitlementSession removed: license management is auth-based only.
+// EntitlementCache removed: license management is auth-based only.
 const device_auth_1 = require("./device-auth");
-const entitlement_3 = require("./entitlement");
+const entitlement_2 = require("./entitlement");
 const redaction_1 = require("./redaction");
 function cliRelease(context) {
     const release = context.extension.packageJSON.minitok;
@@ -143,7 +144,7 @@ const redactOutputText = redaction_1.redactSensitiveText;
 function toUserFriendlyError(raw) {
     const text = raw.toLowerCase();
     if (text.includes("entitlement") || text.includes("license")) {
-        return "License required: activate with `minitok activate <license-key>` in the terminal, then retry.";
+        return "License required: enter your license key in Settings → License below, or run `minitok activate <license-key>` in the terminal.";
     }
     if (text.includes("enoent") || text.includes("not found") || text.includes("cannot find")) {
         return "minitok CLI not found: install it globally with `npm install -g @flotic/minitok`, then reload this window.";
@@ -224,6 +225,10 @@ function acquireMcpConfigLock(configPath) {
 const APPROVAL_TIMEOUT_MS = 30 * 60 * 1000;
 /** Extra time a run gets after that window before the sidebar kills it. */
 const RUN_TIMEOUT_MARGIN_MS = 5 * 60 * 1000;
+/** Workspace-scoped list of files the user chose to stop being asked about. */
+const ALLOWED_FILES_KEY = "minitok.allowedFiles";
+/** Cap on remembered files, oldest dropped first, so the list cannot grow without bound. */
+const MAX_ALLOWED_FILES = 200;
 /**
  * Timeouts for a sidebar run.
  *
@@ -250,9 +255,78 @@ class minitokSidebar {
     approvalFile;
     activeRunId;
     activeRunStartedAt;
+    /** Paths in the pending approval request, kept so "always allow" can record them. */
+    pendingApprovalFiles = [];
+    /** Normalise a CLI-reported path for comparison against the remembered list. */
+    static approvalKey(file) {
+        const normalized = String(file || "").replace(/\\/g, "/").replace(/^\.\//, "").trim();
+        return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+    }
+    /** Files the user has chosen to stop being asked about, oldest first. */
+    allowedFiles() {
+        const stored = this.context.workspaceState.get(ALLOWED_FILES_KEY, []);
+        return Array.isArray(stored) ? stored.filter(entry => typeof entry === "string") : [];
+    }
+    /** True when every file in the request is already covered by a remembered approval. */
+    isFullyAllowed(files) {
+        if (!files.length)
+            return false;
+        const allowed = new Set(this.allowedFiles().map(entry => minitokSidebar.approvalKey(entry)));
+        return files.every(file => allowed.has(minitokSidebar.approvalKey(file)));
+    }
+    /** Remember the pending request's files so later runs stop prompting for them. */
+    async rememberApprovedFiles() {
+        const incoming = this.pendingApprovalFiles
+            .map(file => minitokSidebar.approvalKey(file))
+            .filter(file => file.length > 0);
+        if (!incoming.length)
+            return;
+        const merged = [];
+        const seen = new Set();
+        // Newest first so the cap drops the entries added longest ago.
+        for (const file of [...incoming.reverse(), ...this.allowedFiles().map(entry => minitokSidebar.approvalKey(entry))]) {
+            if (seen.has(file))
+                continue;
+            seen.add(file);
+            merged.push(file);
+            if (merged.length >= MAX_ALLOWED_FILES)
+                break;
+        }
+        await this.context.workspaceState.update(ALLOWED_FILES_KEY, merged);
+        this.view?.webview.postMessage({ type: "approval-trust", count: merged.length });
+    }
+    /** Write the approval answer for the pending request. Only "approve" is supported here. */
+    async respondToApproval() {
+        const approvalFile = this.approvalFile;
+        if (!approvalFile)
+            return;
+        let request = {};
+        try {
+            request = JSON.parse(fs.readFileSync(approvalFile, "utf8"));
+        }
+        catch {
+            this.view?.webview.postMessage({ type: "result", ok: false, text: "Approval request is unavailable." });
+            return;
+        }
+        const response = `${approvalFile}.response`;
+        const temp = `${response}.tmp-${process.pid}-${(0, node_crypto_1.randomUUID)()}`;
+        try {
+            fs.writeFileSync(temp, `${JSON.stringify({ decision: "approve", nonce: request.nonce, run_id: request.run_id })}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+            fs.renameSync(temp, response);
+        }
+        catch (error) {
+            try {
+                fs.unlinkSync(temp);
+            }
+            catch { }
+            throw error;
+        }
+        this.view?.webview.postMessage({ type: "approval", decision: "approve" });
+    }
+    activeSessionId;
     latestCliVersion;
     deviceLoginCancellation;
-    entitlementCache;
+    // entitlementCache removed: license management is auth-based only.
     constructor(extensionUri, context) {
         this.extensionUri = extensionUri;
         this.context = context;
@@ -260,15 +334,20 @@ class minitokSidebar {
     resolveWebviewView(view) {
         this.view = view;
         // The entitlement gate needs the context to consult the admin session.
-        (0, entitlement_3.setEntitlementContext)(this.context);
-        // Phase 3: SecretStorage-backed entitlement session cache (JWT + payload).
-        this.entitlementCache = new entitlement_cache_1.EntitlementCache(this.context.secrets);
+        (0, entitlement_2.setEntitlementContext)(this.context);
+        // entitlement cache removed: license management is auth-based only.
         view.webview.options = { enableScripts: true, localResourceRoots: [this.extensionUri] };
         view.webview.html = this.html(view.webview);
+        view.onDidDispose(() => this.dispose());
         view.webview.onDidReceiveMessage(message => {
             void this.handle(message).catch(error => {
                 this.view?.webview.postMessage({ type: "result", ok: false, text: redactOutputText(String(error)) });
             });
+        });
+        // Probe MCP health once the sidebar is visible so the badge reflects the
+        // real server state without requiring a manual click.
+        void this.checkMcpHealth().catch(() => {
+            // Silently ignore: the badge will show "MCP: offline" via the HTML default.
         });
     }
     async execute(args, cwd, extraEnv = {}) {
@@ -420,9 +499,51 @@ class minitokSidebar {
         const stage = /Gathering repository intelligence|Planning|Implementing|Running verification|Reviewing|Evaluating goal progress/.exec(line)?.[0];
         if (stage)
             this.view?.webview.postMessage({ type: "progress", stage });
+        if (line.startsWith("MINITOK_PROGRESS ")) {
+            try {
+                const payload = JSON.parse(line.slice("MINITOK_PROGRESS ".length));
+                if (payload && payload.phase && payload.state) {
+                    this.view?.webview.postMessage({ type: "phase", event: payload });
+                }
+            }
+            catch { /* best-effort: malformed progress event */ }
+        }
+        if (line.startsWith("MINITOK_SESSION_INFO ")) {
+            try {
+                const payload = JSON.parse(line.slice("MINITOK_SESSION_INFO ".length));
+                this.activeSessionId = payload.session_id;
+            }
+            catch { /* best-effort: malformed session info */ }
+        }
+        if (line.startsWith("MINITOK_CONTEXT_INFO ")) {
+            try {
+                const payload = JSON.parse(line.slice("MINITOK_CONTEXT_INFO ".length));
+                const attached = Number(payload.expanded || 0);
+                const skipped = Number(payload.skipped || 0);
+                if (attached > 0 || skipped > 0) {
+                    const parts = [];
+                    if (attached > 0)
+                        parts.push(`${attached} attachment${attached === 1 ? "" : "s"} included`);
+                    if (skipped > 0)
+                        parts.push(`${skipped} skipped`);
+                    this.view?.webview.postMessage({ type: "context-info", ok: skipped === 0, text: parts.join(", ") });
+                }
+            }
+            catch { /* best-effort: malformed context info */ }
+        }
         if (line.startsWith("MINITOK_APPROVAL_REQUEST ")) {
             try {
-                this.view?.webview.postMessage({ type: "approval-request", request: JSON.parse(line.slice("MINITOK_APPROVAL_REQUEST ".length)) });
+                const request = JSON.parse(line.slice("MINITOK_APPROVAL_REQUEST ".length));
+                const files = (request.files || []).map(entry => String(entry?.file || "")).filter(Boolean);
+                this.pendingApprovalFiles = files;
+                // Every file was already trusted by an earlier "always allow", so answer now
+                // instead of making the operator click through a request they already dismissed.
+                if (this.isFullyAllowed(files)) {
+                    this.view?.webview.postMessage({ type: "approval-trust", count: this.allowedFiles().length });
+                    void this.respondToApproval();
+                    return;
+                }
+                this.view?.webview.postMessage({ type: "approval-request", request });
             }
             catch {
                 this.view?.webview.postMessage({ type: "log", stream: "stdout", text: "Invalid approval request received from minitok" });
@@ -565,7 +686,20 @@ class minitokSidebar {
             this.view?.webview.postMessage({ type: "stopped", text: message.command === "stop" ? "Run stopped." : "Run interrupted." });
             return;
         }
+        if (message.command === "forget-approvals") {
+            // `query: true` only reports the remembered count so the panel can label itself on load.
+            if (message.query !== true)
+                await this.context.workspaceState.update(ALLOWED_FILES_KEY, []);
+            this.view?.webview.postMessage({ type: "approval-trust", count: this.allowedFiles().length });
+            return;
+        }
         if (message.command === "approve" || message.command === "reject") {
+            // A rejection says nothing about the files, so forget the pending set rather than
+            // leaving paths around that a later "always allow" could pick up by accident.
+            if (message.command === "reject")
+                this.pendingApprovalFiles = [];
+            if (message.command === "approve" && message.trust === true)
+                await this.rememberApprovedFiles();
             if (this.approvalFile) {
                 fs.mkdirSync(path.dirname(this.approvalFile), { recursive: true });
                 let request = {};
@@ -600,7 +734,7 @@ class minitokSidebar {
         }
         if (message.command === "open-diff") {
             if (cwd)
-                await this.openDiff(cwd);
+                await this.openDiff(cwd, message.file);
             return;
         }
         if (message.command === "restore-session") {
@@ -644,26 +778,18 @@ class minitokSidebar {
             return;
         }
         if (message.command === "activate") {
+            this.view?.webview.postMessage({ type: "bind-panel-toggle" });
+            return;
+        }
+        if (message.command === "bind-license") {
+            await this.bindLicense(message.key);
+            return;
+        }
+        if (message.command === "open-billing") {
             await this.openBilling();
             return;
         }
-        // Phase 3: direct license-key management against the entitlement server.
-        if (message.command === "license-activate") {
-            await this.activateLicense(message);
-            return;
-        }
-        if (message.command === "license-status") {
-            await this.postLicenseStatus();
-            return;
-        }
-        if (message.command === "license-refresh") {
-            await this.refreshLicense();
-            return;
-        }
-        if (message.command === "license-deactivate") {
-            await this.deactivateLicense();
-            return;
-        }
+        // License management is now auth-based only; no direct key management.
         if (message.command === "attach-file") {
             const uri = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: "Attach file" });
             if (uri?.[0])
@@ -682,9 +808,20 @@ class minitokSidebar {
             return;
         }
         if (message.command === "settings") {
-            await this.readSettings();
-            await this.discoverModels(cwd, this.context.workspaceState.get("minitok.setting.provider", ""));
-            await this.checkUpdate();
+            try {
+                await this.readSettings();
+            }
+            catch { /* keep opening Settings even if storage read fails */ }
+            try {
+                await this.discoverModels(cwd, this.context.workspaceState.get("minitok.setting.provider", ""));
+            }
+            catch {
+                this.view?.webview.postMessage({ type: "models", models: [], provider: "", ok: false }); /* model refresh is background; keep Settings open */
+            }
+            try {
+                await this.checkUpdate();
+            }
+            catch { /* update check needs a workspace; ignore if none */ }
             return;
         }
         if (message.command === "save-settings") {
@@ -715,13 +852,20 @@ class minitokSidebar {
             }
             this.activeRunId = runId;
             this.activeRunStartedAt = startedAt;
-            const evidenceSetting = vscode.workspace.getConfiguration("minitok").get("evidencePath", ".minitok/evidence/runs/latest.json").trim() || ".minitok/evidence/runs/latest.json";
+            // A brand-new run starts a fresh conversation; only a resumed run carries
+            // the prior session id forward. Clear it so a failed resume doesn't leave
+            // a stale id behind for the next fresh run.
+            if (!message.resume)
+                this.activeSessionId = undefined;
+            const evidenceSetting = this.effectiveEvidencePath();
             (0, workspace_1.workspaceRelativePath)(cwd, evidenceSetting, "evidencePath");
             const args = ["run", message.task, "--repo", cwd, "--evidence-path", evidenceSetting, "--run-id", runId];
             if (message.command === "dry-run")
                 args.push("--dry-run");
             else if ((0, workspace_1.autoApprove)())
                 args.push("--auto-accept");
+            if (this.activeSessionId)
+                args.push("--resume", this.activeSessionId);
             // P-2 fix: an admin session authorizes this run through a one-time,
             // runId-bound server token instead of the local signed entitlement. The
             // admin token itself stays in SecretStorage and never crosses into the
@@ -734,10 +878,10 @@ class minitokSidebar {
             const patch = cwd ? this.readPatch(cwd) : null;
             const history = this.context.workspaceState.get("minitok.history", []);
             const totalTokens = evidence?.tokens ? Number(evidence.tokens.input || 0) + Number(evidence.tokens.output || 0) : null;
-            await this.context.workspaceState.update("minitok.history", [...history.slice(-19), { runId, ...taskRecord(message.task || ""), startedAt, completedAt: new Date().toISOString(), status: "completed", success: true, totalTokens, cost: evidence?.cost ?? null, evidencePath: cwd ? this.evidenceFile(cwd) : null, patchPath: cwd ? path.join(cwd, ".minitok", "last-run.patch") : null, checkpointPath: checkpoint }]);
+            await this.context.workspaceState.update("minitok.history", [...history.slice(-19), { runId, ...taskRecord(message.task || ""), startedAt, completedAt: new Date().toISOString(), status: "completed", success: true, totalTokens, cost: evidence?.cost ?? null, evidencePath: cwd ? this.evidenceFile(cwd) : null, patchPath: cwd ? path.join(cwd, ".minitok", "last-run.patch") : null, checkpointPath: checkpoint, enterBehavior: message.enterBehavior || "enter-run" }]);
             const safeText = redactOutputText(text);
             const safePatch = patch ? redactOutputText(patch) : patch;
-            this.view?.webview.postMessage({ type: "result", ok: true, text: safeText, evidence, patch: safePatch });
+            this.view?.webview.postMessage({ type: "result", ok: true, text: safeText, evidence, patch: safePatch, sessionId: this.activeSessionId });
             if (safePatch)
                 this.view?.webview.postMessage({ type: "patch", patch: safePatch });
         }
@@ -746,18 +890,49 @@ class minitokSidebar {
             const rawError = String(error);
             const safeError = redactOutputText(rawError);
             if (this.activeRunId)
-                await this.context.workspaceState.update("minitok.history", [...history.slice(-19), { runId: this.activeRunId, ...taskRecord(message.task || ""), startedAt: this.activeRunStartedAt, completedAt: new Date().toISOString(), status: "failed", success: false, error: safeError }]);
+                await this.context.workspaceState.update("minitok.history", [...history.slice(-19), { runId: this.activeRunId, ...taskRecord(message.task || ""), startedAt: this.activeRunStartedAt, completedAt: new Date().toISOString(), status: "failed", success: false, error: safeError, enterBehavior: message.enterBehavior || "enter-run" }]);
             this.view?.webview.postMessage({ type: "result", ok: false, text: safeError, runId: this.activeRunId, errorDetail: safeError, userMessage: toUserFriendlyError(safeError) });
         }
         finally {
             this.activeRunId = undefined;
-            this.activeRunStartedAt = undefined;
+            this.activeRunStartedAt = undefined; /* keep activeSessionId for the next follow-up turn */
         }
     }
     // Checkout is the only billing action any surface reaches: the webviews dropped
     // their plan-management button, so nothing asks for the billing portal and
     // this helper has no second call path. The CLI still ships `minitok portal`
     // as its own public command; the Extension just never spawns it.
+    /**
+     * Link a legacy license key to the signed-in account via /api/entitlement/bind.
+     *
+     * The server verifies the key and the auth token, so a successful bind makes
+     * GET /api/entitlement/me resolve on the next refreshAuth — no separate
+     * entitlement JWT is stored locally.
+     */
+    async bindLicense(key) {
+        const trimmed = typeof key === "string" ? key.trim() : "";
+        if (!trimmed) {
+            this.view?.webview.postMessage({ type: "bind-result", ok: false, text: "Enter your license key." });
+            return;
+        }
+        const session = await (0, device_auth_1.refreshExtensionSession)(this.context);
+        if (!session?.access_token) {
+            this.view?.webview.postMessage({ type: "bind-result", ok: false, text: "Sign in before linking a license key." });
+            return;
+        }
+        const result = await (0, entitlement_1.bindLicenseToAccount)(trimmed, session.access_token);
+        if (!result.ok) {
+            const text = result.status === 0
+                ? `Could not reach the entitlement server: ${result.error || "network error"}`
+                : result.error || "The license key could not be linked.";
+            this.view?.webview.postMessage({ type: "bind-result", ok: false, text: redactOutputText(text) });
+            return;
+        }
+        (0, entitlement_1.invalidateEntitlementCache)();
+        this.view?.webview.postMessage({ type: "bind-result", ok: true, text: `License linked to your account (${result.plan || "plan"}).` });
+        // Re-resolve entitlement so the gate flips to entitled without a reload.
+        await this.refreshAuth();
+    }
     async openBilling() {
         const session = await (0, device_auth_1.refreshExtensionSession)(this.context);
         if (!session?.access_token) {
@@ -788,96 +963,9 @@ class minitokSidebar {
         });
     }
     // -------------------------------------------------------------------------
-    // Phase 3: License section handlers (server-validated entitlement)
+    // Auth-based entitlement: the OAuth session is the only activation path.
     // -------------------------------------------------------------------------
-    /** Activate a license key against the entitlement server and cache the JWT. */
-    async activateLicense(message) {
-        const key = typeof message.key === "string" ? message.key.trim() : "";
-        if (!key) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "error", text: "An activation key is required." });
-            return;
-        }
-        this.view?.webview.postMessage({ type: "license", ok: true, status: "activating", text: "Activating license..." });
-        const result = await (0, entitlement_2.activateWithServer)(this.context, key);
-        if (!result.ok) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "error", text: redactOutputText(result.message) });
-            return;
-        }
-        (0, entitlement_1.invalidateEntitlementCache)();
-        await this.postLicenseStatus();
-        this.view?.webview.postMessage({ type: "auth-state", state: "authenticated", ok: true, authenticated: true, entitled: true, text: `License activated with ${result.plan || "your"} plan.` });
-    }
-    /** Report the current license status to the Settings license section. */
-    async postLicenseStatus() {
-        if (!this.entitlementCache)
-            this.entitlementCache = new entitlement_cache_1.EntitlementCache(this.context.secrets);
-        const session = await this.entitlementCache.load();
-        if (!session) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "not-activated", text: "No license is activated on this device." });
-            return;
-        }
-        const status = await (0, entitlement_2.statusEntitlementSession)(session.token);
-        if (status.ok) {
-            const expiry = status.expiresAt || (typeof session.payload.exp === "number" ? new Date(session.payload.exp * 1000).toISOString().slice(0, 10) : undefined);
-            this.view?.webview.postMessage({ type: "license", ok: true, status: "active", plan: status.plan || session.payload.plan || undefined, expiresAt: expiry, text: "License is active." });
-            return;
-        }
-        if (status.status === 401 || status.status === 403) {
-            // Server rejected the token: try one silent refresh before declaring expiry.
-            const refreshed = await (0, entitlement_2.refreshEntitlementSession)(session.token);
-            if (refreshed.ok && refreshed.token) {
-                await this.entitlementCache.save(refreshed.token);
-                (0, entitlement_1.invalidateEntitlementCache)();
-                await this.postLicenseStatus();
-                return;
-            }
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "expired", text: status.error || "License is expired or revoked." });
-            return;
-        }
-        // Offline: fall back to the cached `exp`.
-        const offline = await this.entitlementCache.loadValidOffline();
-        if (offline) {
-            const expiry = typeof offline.payload.exp === "number" ? new Date(offline.payload.exp * 1000).toISOString().slice(0, 10) : undefined;
-            this.view?.webview.postMessage({ type: "license", ok: true, status: "active", plan: offline.payload.plan || undefined, expiresAt: expiry, text: "License active (offline cache)." });
-        }
-        else {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "expired", text: "License expired and the server cannot be reached to refresh it." });
-        }
-    }
-    /** Refresh the current license session with the server. */
-    async refreshLicense() {
-        if (!this.entitlementCache)
-            this.entitlementCache = new entitlement_cache_1.EntitlementCache(this.context.secrets);
-        const session = await this.entitlementCache.load();
-        if (!session) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "not-activated", text: "No license to refresh." });
-            return;
-        }
-        const refreshed = await (0, entitlement_2.refreshEntitlementSession)(session.token);
-        if (!refreshed.ok || !refreshed.token) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "error", text: redactOutputText(refreshed.error || `Refresh failed (HTTP ${refreshed.status}).`) });
-            return;
-        }
-        await this.entitlementCache.save(refreshed.token);
-        (0, entitlement_1.invalidateEntitlementCache)();
-        await this.postLicenseStatus();
-    }
-    /** Deactivate the license locally even if server revocation fails. */
-    async deactivateLicense() {
-        if (!this.entitlementCache)
-            this.entitlementCache = new entitlement_cache_1.EntitlementCache(this.context.secrets);
-        const session = await this.entitlementCache.load();
-        if (!session) {
-            this.view?.webview.postMessage({ type: "license", ok: false, status: "not-activated", text: "No license is activated on this device." });
-            return;
-        }
-        const result = await (0, entitlement_2.deactivateEntitlementSession)(session.token);
-        // The local cache is cleared regardless: a failed revocation must not leave
-        // a ghost session on this device.
-        await this.entitlementCache.clear();
-        (0, entitlement_1.invalidateEntitlementCache)();
-        this.view?.webview.postMessage({ type: "license", ok: true, status: "not-activated", text: result.ok ? "License deactivated." : "Deactivated locally; the server could not be reached to revoke it." });
-    }
+    // License management is auth-based only; direct key management has been removed.
     async customerLogin(email, password) {
         if (!email?.trim() || !password) {
             this.view?.webview.postMessage({ type: "auth-state", ok: false, text: "Email and password are required." });
@@ -914,8 +1002,28 @@ class minitokSidebar {
         }
     }
     async discoverModels(cwd, provider) {
-        (0, workspace_1.requireTrustedWorkspace)(cwd);
-        await (0, entitlement_1.requireEntitlement)();
+        // m2: with no workspace (or an untrusted one) the model refresh must not
+        // reject the whole settings command — answer with an empty list instead,
+        // matching the entitlement fallback just below.
+        try {
+            (0, workspace_1.requireTrustedWorkspace)(cwd);
+        }
+        catch {
+            this.view?.webview.postMessage({ type: "models", models: [], provider: provider || "", ok: true });
+            return;
+        }
+        // The Settings sheet must open even when the account is not entitled: an
+        // unauthenticated user still needs to see provider/model configuration and
+        // the sign-in CTA, so a missing entitlement must not reject the whole
+        // settings command. discover-models is still gated; this call is only the
+        // settings sheet's background model refresh after readSettings().
+        try {
+            await (0, entitlement_1.requireEntitlement)();
+        }
+        catch {
+            this.view?.webview.postMessage({ type: "models", models: [], provider: provider || "", ok: true });
+            return;
+        }
         // Always use --discover so the model list comes from live provider APIs,
         // not the static catalog which may lag behind new releases.
         const args = ["models", "--discover", "--json"];
@@ -1167,13 +1275,16 @@ class minitokSidebar {
         };
     }
     async connectMcp(target) {
+        // Reflect the in-flight state on the badge so a slow connect cannot be
+        // double-triggered by repeated clicks while the dialog/CLI is working.
+        this.view?.webview.postMessage({ type: "mcp-connect", pending: true });
         // Validate local permission configuration before host detection, token refresh,
         // or entitlement checks so a simple settings typo is reported directly.
         (0, workspace_1.configuredMcpScopes)();
         const configs = this.mcpConfigPaths();
         const candidates = target && Object.prototype.hasOwnProperty.call(configs, target) ? [target] : target ? [] : Object.keys(configs).filter(name => this.safeConfigExists(configs[name]));
         if (!candidates.length) {
-            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: target ? "Unsupported MCP host." : "No supported MCP host detected." });
+            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: target ? "Unsupported MCP host." : "No supported MCP host detected.", action: "open-settings" });
             return;
         }
         const host = candidates[0];
@@ -1181,12 +1292,19 @@ class minitokSidebar {
         const hasBackup = this.safeConfigExists(configPath);
         const approved = await vscode.window.showInformationMessage(`Connect minitok MCP to ${host}? ${hasBackup ? "A backup will be created before changes." : "No backup will be created because the host configuration is new."}`, "Connect", "Cancel");
         if (approved !== "Connect") {
-            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: "Connection cancelled." });
+            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: "Connection cancelled.", action: "retry" });
             return;
         }
-        const token = await (0, workspace_1.ensureMcpAuthToken)();
+        let token;
+        try {
+            token = await (0, workspace_1.ensureMcpAuthToken)();
+        }
+        catch (error) {
+            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: `MCP authentication token could not be prepared: ${redactOutputText(String(error))}`, action: "sign-in" });
+            return;
+        }
         if (!token) {
-            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: "MCP authentication token could not be prepared." });
+            this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: "MCP authentication token could not be prepared.", action: "sign-in" });
             return;
         }
         try {
@@ -1220,7 +1338,22 @@ class minitokSidebar {
             backup = `${configPath}.minitok-backup-${Date.now()}`;
             if (this.safeConfigExists(configPath))
                 fs.copyFileSync(configPath, backup, fs.constants.COPYFILE_EXCL);
-            const configuredMcp = (0, workspace_1.mcpCommand)();
+            let configuredMcp;
+            try {
+                configuredMcp = (0, workspace_1.mcpCommand)();
+            }
+            catch (error) {
+                this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: redactOutputText(String(error)), action: "open-settings" });
+                return;
+            }
+            const defaultMcp = (0, mcp_1.packagedMcpCommand)(path.resolve(__dirname, "..", ".."), process.execPath);
+            if (JSON.stringify(configuredMcp) !== JSON.stringify(defaultMcp)) {
+                const confirmed = await vscode.window.showWarningMessage("The configured minitok.mcpCommand differs from the default. This command runs with your user permissions. Continue?", { modal: true }, "Continue");
+                if (confirmed !== "Continue") {
+                    this.view?.webview.postMessage({ type: "mcp-connect", ok: false, text: "Connection cancelled by user." });
+                    return;
+                }
+            }
             const configuredEnv = (0, workspace_1.mcpEnvironment)();
             const existingMinitok = existingServers.minitok;
             const existingEnv = existingMinitok && typeof existingMinitok === "object" && existingMinitok.env && typeof existingMinitok.env === "object" ? existingMinitok.env : {};
@@ -1244,18 +1377,35 @@ class minitokSidebar {
             configLock.release();
         }
         this.view?.webview.postMessage({ type: "mcp-connect", ok: true, text: `Connected to ${host}. ${hasBackup && backup ? `Backup: ${path.basename(backup)}` : "Backup: none (new configuration)."}` });
+        // Connecting can change entitlement surface (MCP is part of the run path),
+        // so re-resolve the gate instead of leaving a stale not-entitled badge.
+        await this.refreshAuth();
     }
-    async checkMcpHealth() {
+    async checkMcpHealth(retryCount = 0) {
         (0, workspace_1.requireTrustedWorkspace)((0, workspace_1.workspacePath)());
         // Scope errors are local configuration errors; surface them before token
         // rotation, entitlement lookup, or process spawning.
         (0, workspace_1.configuredMcpScopes)();
-        const cli = (0, workspace_1.cliPath)();
+        let cli;
+        try {
+            cli = (0, workspace_1.cliPath)();
+        }
+        catch (error) {
+            this.view?.webview.postMessage({ type: "mcp", ok: false, text: redactOutputText(`minitok CLI not found: ${error instanceof Error ? error.message : String(error)}. Install with: npm install -g @flotic/minitok`) });
+            return;
+        }
         if (this.mcpProcess) {
             this.view?.webview.postMessage({ type: "mcp", ok: false, text: "MCP health check already running" });
             return;
         }
-        const configured = (0, workspace_1.mcpCommand)();
+        let configured;
+        try {
+            configured = (0, workspace_1.mcpCommand)();
+        }
+        catch (error) {
+            this.view?.webview.postMessage({ type: "mcp", ok: false, text: redactOutputText(String(error)) });
+            return;
+        }
         if (!configured.length || !configured[0]) {
             this.view?.webview.postMessage({ type: "mcp", ok: false, text: "minitok MCP command is not configured" });
             return;
@@ -1282,9 +1432,15 @@ class minitokSidebar {
             mcp = (0, node_child_process_1.spawn)(processSpec.command, processSpec.args, (0, workspace_1.spawnOptionsFor)(processSpec, { cwd: (0, workspace_1.workspacePath)(), env: (0, workspace_1.mcpEnvironment)() }));
         }
         catch (error) {
-            const safeError = redactOutputText(String(error));
-            this.output.appendLine(`[spawn] synchronous error=${safeError}`);
-            this.view?.webview.postMessage({ type: "mcp", ok: false, text: `MCP spawn failed: ${safeError}` });
+            const raw = error instanceof Error ? error : new Error(String(error));
+            const errno = raw;
+            const userMessage = errno.code === "ENOENT"
+                ? "MCP command not found. Check minitok.mcpCommand setting."
+                : errno.code === "EACCES"
+                    ? "MCP command permission denied. Check file permissions."
+                    : `MCP spawn failed: ${redactOutputText(raw.message)}`;
+            this.output.appendLine(`[spawn] synchronous error=${redactOutputText(String(raw))}`);
+            this.view?.webview.postMessage({ type: "mcp", ok: false, text: userMessage });
             return;
         }
         this.mcpProcess = mcp;
@@ -1302,7 +1458,18 @@ class minitokSidebar {
         const finish = (ok, text) => { if (finished)
             return; finished = true; clearTimeout(timeout); if (this.mcpProcess === mcp)
             this.mcpProcess = undefined; this.stopChild(mcp); this.view?.webview.postMessage({ type: "mcp", ok, text: redactOutputText(text) }); };
-        timeout = setTimeout(() => finish(false, "MCP offline: handshake timed out"), 5000);
+        timeout = setTimeout(() => {
+            if (retryCount < 2) {
+                this.output.appendLine(`[mcp] handshake timed out, retrying (${retryCount + 1}/2)...`);
+                this.stopChild(mcp);
+                if (this.mcpProcess === mcp)
+                    this.mcpProcess = undefined;
+                void this.checkMcpHealth(retryCount + 1);
+            }
+            else {
+                finish(false, "MCP offline: handshake timed out");
+            }
+        }, 5000);
         mcp.stdout.on("data", chunk => { buffer += chunk.toString(); const lines = buffer.split(/\r?\n/); buffer = lines.pop() || ""; for (const line of lines) {
             try {
                 const message = JSON.parse(line);
@@ -1319,7 +1486,15 @@ class minitokSidebar {
                 this.output.appendLine(redactOutputText(`MCP invalid response: ${error instanceof Error ? error.message : String(error)}`));
             }
         } });
-        mcp.on("error", error => finish(false, redactOutputText(`MCP offline: ${error.message}`)));
+        mcp.on("error", error => {
+            const errno = error;
+            const message = errno.code === "ENOENT"
+                ? "MCP command not found. Check minitok.mcpCommand setting."
+                : errno.code === "EACCES"
+                    ? "MCP command permission denied. Check file permissions."
+                    : `MCP offline: ${redactOutputText(error.message)}`;
+            finish(false, message);
+        });
         send("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "minitok-sidebar", version: String(this.context.extension.packageJSON.version) } });
     }
     execGit(cwd, args) {
@@ -1340,6 +1515,19 @@ class minitokSidebar {
         const patch = path.join(resolvedCheckpoint, "working-tree.patch");
         if (!fs.existsSync(patch))
             throw new Error("Checkpoint patch not found");
+        const metadataPath = path.join(resolvedCheckpoint, "metadata.json");
+        if (!fs.existsSync(metadataPath))
+            throw new Error("Checkpoint metadata not found");
+        try {
+            const metadata = JSON.parse(fs.readFileSync(metadataPath, "utf8"));
+            if (metadata.repository !== path.resolve(cwd))
+                throw new Error("Checkpoint repository mismatch");
+        }
+        catch (error) {
+            if (error instanceof Error && error.message === "Checkpoint repository mismatch")
+                throw error;
+            throw new Error("Checkpoint metadata is corrupted or invalid");
+        }
         const status = await this.execGit(cwd, ["status", "--porcelain"]);
         const answer = await vscode.window.showWarningMessage("Restore checkpoint? Current working-tree changes will be replaced.", "Restore", "Cancel");
         if (answer !== "Restore")
@@ -1355,19 +1543,52 @@ class minitokSidebar {
     catch {
         return null;
     } }
-    async openDiff(cwd) {
+    async openDiff(cwd, file) {
         const patch = this.readPatch(cwd);
         if (!patch) {
             vscode.window.showInformationMessage("No minitok patch found. Run a minitok task first to produce one.");
             return;
         }
-        const file = path.join(cwd, ".minitok", "last-run.patch");
-        const original = await vscode.workspace.openTextDocument({ content: "", language: "diff" });
-        const modified = await vscode.workspace.openTextDocument({ content: patch, language: "diff" });
-        await vscode.commands.executeCommand("vscode.diff", original.uri, modified.uri, "minitok changes", { preview: false });
+        if (!file) {
+            // No file selected: open the full patch.
+            const original = await vscode.workspace.openTextDocument({ content: "", language: "diff" });
+            const modified = await vscode.workspace.openTextDocument({ content: patch, language: "diff" });
+            await vscode.commands.executeCommand("vscode.diff", original.uri, modified.uri, "minitok changes", { preview: false });
+            return;
+        }
+        // File selected: open checkpoint-vs-current diff for that file.
+        // Use the most recent successful run's checkpoint.
+        const history = this.context.workspaceState.get("minitok.history", []);
+        const lastRun = history.filter(h => h.status === "completed" && h.success === true).pop();
+        const runId = lastRun?.runId;
+        if (!runId) {
+            vscode.window.showInformationMessage("No completed minitok run found. Run a task first.");
+            return;
+        }
+        const checkpointFile = path.join(cwd, ".minitok", "checkpoints", runId, file);
+        const currentFile = path.join(cwd, file);
+        if (!fs.existsSync(checkpointFile)) {
+            vscode.window.showInformationMessage(`No checkpoint found for ${file}.`);
+            return;
+        }
+        const original = await vscode.workspace.openTextDocument(vscode.Uri.file(checkpointFile));
+        const modified = await vscode.workspace.openTextDocument(vscode.Uri.file(currentFile));
+        await vscode.commands.executeCommand("vscode.diff", original.uri, modified.uri, `minitok: ${file}`, { preview: false });
+    }
+    /**
+     * Effective evidence path: the value saved from the Settings UI
+     * (workspaceState) wins, falling back to the `minitok.evidencePath`
+     * configuration. Fixes C1 where the UI-saved value was stored but never read.
+     */
+    effectiveEvidencePath() {
+        const stored = this.context.workspaceState.get("minitok.setting.evidencePath", "");
+        const trimmed = typeof stored === "string" ? stored.trim() : "";
+        if (trimmed)
+            return trimmed;
+        return vscode.workspace.getConfiguration("minitok").get("evidencePath", ".minitok/evidence/runs/latest.json").trim() || ".minitok/evidence/runs/latest.json";
     }
     evidenceFile(cwd) {
-        const configured = vscode.workspace.getConfiguration("minitok").get("evidencePath", ".minitok/evidence/runs/latest.json").trim() || ".minitok/evidence/runs/latest.json";
+        const configured = this.effectiveEvidencePath();
         const file = path.resolve(cwd, configured);
         const root = path.resolve(cwd) + path.sep;
         if (file !== path.resolve(cwd) && !file.startsWith(root))
@@ -1394,61 +1615,68 @@ class minitokSidebar {
     }
     async saveSettings(message) {
         let provider = (0, workspace_1.normalizeProviderName)(this.context.workspaceState.get("minitok.setting.provider", ""));
-        if (message.settings)
-            for (const [key, value] of Object.entries(message.settings)) {
-                if (key === "autoApprove" || key === "storeTaskText") {
-                    await vscode.workspace.getConfiguration("minitok").update(key, Boolean(value), vscode.ConfigurationTarget.Workspace);
+        // M4: the webview waits for this ack before closing the sheet or running a
+        // follow-up validate-key, so the reply must always arrive, success or not.
+        try {
+            if (message.settings)
+                for (const [key, value] of Object.entries(message.settings)) {
+                    if (key === "autoApprove" || key === "storeTaskText") {
+                        await vscode.workspace.getConfiguration("minitok").update(key, Boolean(value), vscode.ConfigurationTarget.Workspace);
+                    }
+                    else if (/^(provider|model|showCost|evidencePath|enterBehavior|(?:plan|work|review|intel)\.(?:provider|model))$/.test(key)) {
+                        await this.context.workspaceState.update(`minitok.setting.${key}`, value);
+                        if (key === "provider")
+                            provider = (0, workspace_1.normalizeProviderName)(String(value));
+                    }
                 }
-                else if (/^(provider|model|showCost|evidencePath|enterBehavior|(?:plan|work|review|intel)\.(?:provider|model))$/.test(key)) {
-                    await this.context.workspaceState.update(`minitok.setting.${key}`, value);
-                    if (key === "provider")
-                        provider = (0, workspace_1.normalizeProviderName)(String(value));
-                }
-            }
-        // Migrate before storing new secrets so an explicit per-provider key in this
-        // message is never overwritten by the legacy single-key migration.
-        await migrateLegacyProviderApiKey(this.context.secrets, provider);
-        if (message.secrets)
-            for (const [key, value] of Object.entries(message.secrets)) {
-                if (key === "providerApiKeys" && value && typeof value === "object" && !Array.isArray(value)) {
-                    // Per-provider keys from the settings form. Each maps to its own
-                    // SecretStorage slot; absent providers keep whatever was stored.
-                    for (const [p, secret] of Object.entries(value)) {
-                        if (typeof secret !== "string" || !secret)
-                            continue;
-                        if (isApiKeyProvider(p) || isNamedCustomKeyProvider(p)) {
-                            await this.context.secrets.store(apiKeySecretKey(normalizeCustomProviderName(p) || p), secret);
+            // Migrate before storing new secrets so an explicit per-provider key in this
+            // message is never overwritten by the legacy single-key migration.
+            await migrateLegacyProviderApiKey(this.context.secrets, provider);
+            if (message.secrets)
+                for (const [key, value] of Object.entries(message.secrets)) {
+                    if (key === "providerApiKeys" && value && typeof value === "object" && !Array.isArray(value)) {
+                        // Per-provider keys from the settings form. Each maps to its own
+                        // SecretStorage slot; absent providers keep whatever was stored.
+                        for (const [p, secret] of Object.entries(value)) {
+                            if (typeof secret !== "string" || !secret)
+                                continue;
+                            if (isApiKeyProvider(p) || isNamedCustomKeyProvider(p)) {
+                                await this.context.secrets.store(apiKeySecretKey(normalizeCustomProviderName(p) || p), secret);
+                            }
                         }
                     }
-                }
-                else if (key === "customEndpoints" && value && typeof value === "object" && !Array.isArray(value)) {
-                    // Named custom endpoints from the settings form: { "<name>": "<url>" }.
-                    // Empty URLs delete the entry (and its key mapping stays until a new
-                    // key is saved). Names are validated so they always survive the
-                    // MINITOK_CUSTOM_BASE_URL_<NAME> env round-trip in execute().
-                    const next = {};
-                    for (const [rawName, rawUrl] of Object.entries(value)) {
-                        const name = normalizeCustomProviderName(rawName);
-                        if (!isValidCustomProviderName(name))
-                            continue;
-                        if (typeof rawUrl !== "string" || !rawUrl.trim())
-                            continue;
-                        next[name] = rawUrl.trim();
+                    else if (key === "customEndpoints" && value && typeof value === "object" && !Array.isArray(value)) {
+                        // Named custom endpoints from the settings form: { "<name>": "<url>" }.
+                        // Empty URLs delete the entry (and its key mapping stays until a new
+                        // key is saved). Names are validated so they always survive the
+                        // MINITOK_CUSTOM_BASE_URL_<NAME> env round-trip in execute().
+                        const next = {};
+                        for (const [rawName, rawUrl] of Object.entries(value)) {
+                            const name = normalizeCustomProviderName(rawName);
+                            if (!isValidCustomProviderName(name))
+                                continue;
+                            if (typeof rawUrl !== "string" || !rawUrl.trim())
+                                continue;
+                            next[name] = rawUrl.trim();
+                        }
+                        await this.context.secrets.store("minitok.secret.customEndpoints", JSON.stringify(next));
                     }
-                    await this.context.secrets.store("minitok.secret.customEndpoints", JSON.stringify(next));
+                    else if (key === "providerApiKey" && typeof value === "string") {
+                        // Legacy single-key message from an older webview: it always belongs to
+                        // the provider chosen in the settings form. Only the four CLI-known
+                        // providers get a slot; anything else has no environment contract.
+                        if (isApiKeyProvider(provider) && value)
+                            await this.context.secrets.store(apiKeySecretKey(provider), value);
+                    }
+                    else if (typeof value === "string") {
+                        await this.context.secrets.store(`minitok.secret.${key}`, value);
+                    }
                 }
-                else if (key === "providerApiKey" && typeof value === "string") {
-                    // Legacy single-key message from an older webview: it always belongs to
-                    // the provider chosen in the settings form. Only the four CLI-known
-                    // providers get a slot; anything else has no environment contract.
-                    if (isApiKeyProvider(provider) && value)
-                        await this.context.secrets.store(apiKeySecretKey(provider), value);
-                }
-                else if (typeof value === "string") {
-                    await this.context.secrets.store(`minitok.secret.${key}`, value);
-                }
-            }
-        this.view?.webview.postMessage({ type: "settings-saved" });
+            this.view?.webview.postMessage({ type: "settings-saved", ok: true });
+        }
+        catch (error) {
+            this.view?.webview.postMessage({ type: "settings-saved", ok: false, text: redactOutputText(String(error).slice(0, 300)) });
+        }
     }
     async checkUpdate() {
         (0, workspace_1.requireTrustedWorkspace)((0, workspace_1.workspacePath)());

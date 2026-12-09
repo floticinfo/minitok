@@ -24,12 +24,18 @@ function initRepo() {
 
 function isolateHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "minitok-migrate-home-"));
-  const previous = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  const previous = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, APPDATA: process.env.APPDATA, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   process.env.USERPROFILE = home;
   process.env.HOME = home;
+  // loadConfig also probes %APPDATA%\minitok and XDG_CONFIG_HOME; the operator
+  // machine may carry a real provider config there, which must not leak in.
+  process.env.APPDATA = home;
+  process.env.XDG_CONFIG_HOME = home;
   return () => {
     if (previous.USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = previous.USERPROFILE;
     if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    if (previous.APPDATA === undefined) delete process.env.APPDATA; else process.env.APPDATA = previous.APPDATA;
+    if (previous.XDG_CONFIG_HOME === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previous.XDG_CONFIG_HOME;
     fs.rmSync(home, { recursive: true, force: true });
   };
 }

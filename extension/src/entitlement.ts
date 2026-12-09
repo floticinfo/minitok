@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { cliPath, workspacePath, spawnSpec, spawnOptionsFor, appendBoundedOutput } from "./workspace";
 import * as vscode from "vscode";
-import { readAdminSession, issueRunDelegation } from "./device-auth";
+import { readAdminSession, readExtensionSession, issueRunDelegation } from "./device-auth";
 import { EntitlementCache, decodeJwtPayload } from "./entitlement-cache";
 
 export type EntitlementState = { checked: boolean; allowed: boolean; plan?: string | null; message?: string; cached?: boolean };
@@ -10,11 +10,21 @@ export type EntitlementState = { checked: boolean; allowed: boolean; plan?: stri
 // Phase 3: Server API client (mirrors src/entitlement/client.js in the CLI)
 // ---------------------------------------------------------------------------
 
-/** Server base resolution order matches the CLI: env → config → default. */
-const DEFAULT_ENTITLEMENT_SERVER = "http://localhost:3000";
+/**
+ * Server base resolution order matches the CLI (`src/cli/commands/server-config.js`):
+ *   1. minitok_server_url env var (lower-case, the canonical subprocess contract)
+ *   2. MINITOK_SERVER_URL env var (upper-case, shells/CI)
+ *   3. Default: https://api.minitok.dev
+ *
+ * Keep the default in lock-step with the CLI's DEFAULT_SERVER_URL. The previous
+ * default pointed at `http://localhost:3000`, so a fresh install that had never
+ * configured a server sent activation/status/refresh calls to a localhost that
+ * nothing was listening on while the CLI talked to production.
+ */
+const DEFAULT_ENTITLEMENT_SERVER = "https://api.minitok.dev";
 
 export function entitlementServerUrl(): string {
-  const fromEnv = process.env.MINITOK_SERVER_URL;
+  const fromEnv = process.env.minitok_server_url || process.env.MINITOK_SERVER_URL;
   if (fromEnv && fromEnv.trim()) return fromEnv.trim().replace(/\/+$/, "");
   return DEFAULT_ENTITLEMENT_SERVER;
 }
@@ -49,6 +59,57 @@ export async function activateEntitlementSession(key: string, base = entitlement
     return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
   }
 }
+
+/** GET /api/entitlement/me — resolve entitlement from an auth-server JWT. */
+export async function meEntitlementSession(authToken: string, base = entitlementServerUrl()): Promise<{ ok: boolean; status: number; active?: boolean; plan?: string; error?: string }> {
+  try {
+    const res = await fetch(`${trimBase(base)}/api/entitlement/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = await parseJsonBody(res);
+    return {
+      ok: res.ok && body?.active === true,
+      status: res.status,
+      active: body?.active === true,
+      plan: typeof body?.plan === "string" ? body.plan : undefined,
+      error: typeof body?.error === "string" ? body.error : undefined,
+    };
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * POST /api/entitlement/bind — link a license key to the signed-in account.
+ *
+ * Migration path for customers holding a key that was activated before the
+ * OAuth entitlement flow: the key authorizes the binding and the verified
+ * auth token supplies the customer_id, so after this succeeds GET /me resolves.
+ */
+export async function bindLicenseToAccount(key: string, authToken: string, base = entitlementServerUrl()): Promise<{ ok: boolean; status: number; plan?: string; error?: string }> {
+  const trimmed = typeof key === "string" ? key.trim() : "";
+  if (!trimmed) return { ok: false, status: 0, error: "An activation key is required." };
+  try {
+    const res = await fetch(`${trimBase(base)}/api/entitlement/bind`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: trimmed, auth_token: authToken }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const body = await parseJsonBody(res);
+    const entitlement = body?.entitlement || {};
+    return {
+      ok: res.ok && body?.bound === true,
+      status: res.status,
+      plan: typeof entitlement.plan === "string" ? entitlement.plan : undefined,
+      error: typeof body?.error === "string" ? body.error : undefined,
+    };
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 
 /** GET /api/entitlement/status — validate a JWT, return current state. */
 export async function statusEntitlementSession(token: string, base = entitlementServerUrl()): Promise<{ ok: boolean; status: number; active?: boolean; plan?: string; expiresAt?: string; error?: string }> {
@@ -232,6 +293,8 @@ export async function requireEntitlement(): Promise<EntitlementState> {
   if (extensionContext) {
     const serverState = await checkServerEntitlement(extensionContext);
     if (serverState.checked) return serverState;
+    // Surface server errors so the user knows it is not "no plan".
+    if (serverState.message) throw new Error(serverState.message);
   }
   const entitlement = await checkEntitlement();
   if (!entitlement.allowed) throw new Error(entitlement.message || "An active paid minitok plan is required.");
@@ -241,11 +304,37 @@ export async function requireEntitlement(): Promise<EntitlementState> {
 /**
  * Server-validated entitlement check with local cache fallback.
  *
+ * Auth-first: when an OAuth session exists, resolve entitlement via
+ * GET /api/entitlement/me with the auth token. Falls back to the
+ * SecretStorage-cached entitlement JWT, then to the offline `exp` claim.
+ *
  * Returns { checked: true, ... } when the server (or the offline fallback)
  * produced a decision, and { checked: false } when neither is available so
  * the caller can fall back to the CLI-based gate.
  */
 export async function checkServerEntitlement(context: vscode.ExtensionContext): Promise<EntitlementState> {
+  let serverError: string | undefined;
+  // Auth-first: OAuth session → /api/entitlement/me
+  const authSession = await readExtensionSession(context);
+  if (authSession?.access_token) {
+    const me = await meEntitlementSession(authSession.access_token);
+    if (me.ok) {
+      invalidateEntitlementCache();
+      return { checked: true, allowed: true, plan: me.plan || null, message: undefined };
+    }
+    if (me.status === 404) {
+      return { checked: true, allowed: false, plan: null, message: "No active plan found for this account." };
+    }
+    // 5xx: server error — surface it distinctly so the user does not confuse
+    // an outage with "no plan". Fall through to the cached token as a degraded
+    // path, but remember the server error for the final message.
+    if (me.status >= 500) {
+      serverError = me.error || `Entitlement server returned ${me.status}.`;
+    }
+    // 401/403: auth token issue — fall through to cached entitlement token.
+  }
+
+  // Fallback: SecretStorage-cached entitlement JWT (legacy key-based flow).
   const cache = new EntitlementCache(context.secrets);
   const session = await cache.load();
   if (!session) return { checked: false, allowed: false };
@@ -273,7 +362,9 @@ export async function checkServerEntitlement(context: vscode.ExtensionContext): 
   // Network failure (status 0): offline fallback via the `exp` claim.
   const offline = await cache.loadValidOffline();
   if (offline) return { checked: true, allowed: true, plan: offline.payload.plan || null, message: undefined, cached: true };
-  return { checked: false, allowed: false };
+  // Nothing produced a decision. If the server errored, say so — otherwise the
+  // caller treats it as "no plan" which is misleading during an outage.
+  return { checked: false, allowed: false, message: serverError ? `Entitlement server error: ${serverError}` : undefined };
 }
 
 export function checkEntitlement(): Promise<EntitlementState> {
