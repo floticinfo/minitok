@@ -42,3 +42,25 @@ The Extension is free to install, but a paid plan and valid installation entitle
 LLM provider usage is separate from the minitok plan.
 
 Learn more at [minitok.dev](https://minitok.dev) and [Documentation](https://minitok.dev/docs).
+
+## Version
+
+- Extension: `0.3.35` (General Availability)
+- CLI: `@flotic/minitok@1.5.7`
+
+The Extension requires the CLI to be installed globally. The `minitok.mcpCommand` setting defaults to read-only scope; broader scopes (`write`, `verify_exec`, `auto_accept`) must be explicitly configured.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `minitok: command not found` | CLI not installed | `npm install -g @flotic/minitok@1.5.7` |
+| `Entitlement check failed` | No active license | Sign in via browser or run `minitok activate <key>` |
+| `MCP connection failed` | Runtime not found | Check `minitok.mcpCommand` in settings; ensure the path exists |
+| `Token expired` | Session expired | Sign out and sign in again |
+| `No models available` | No provider API key | Add an API key in Settings → Providers |
+| Sidebar shows stale status | Workspace not trusted | Trust the workspace in VS Code |
+
+## MCP Onboarding
+
+The first-activation **Connect MCP Hosts** command configures the MCP runtime with **read-only scope** by default. This allows status queries and context compaction without permitting file changes or command execution. To enable write operations, update `minitok.mcpScopes` in settings after reviewing the scope table in `docs/goal-agent-operations.md`.

@@ -97,6 +97,32 @@ npm run test:packed-install
 
 `stage2:parity`와 기본 E2E는 production에 접속하지 않는다. production evidence가 필요하면 별도 승인된 harness와 명시적인 live gate를 사용하고, 그 결과를 mock 검증 결과와 혼동하지 않는다.
 
+## Rust Runtime Opt-in
+
+minitok CLI의 MCP runtime은 Rust binary(`minitok-mcp-host`)와 Node.js stdio runtime 두 가지 형태로 제공된다. 기본값은 Node.js runtime이며, Rust runtime은 명시적 opt-in이 필요하다.
+
+| Runtime | 활성화 조건 | 특징 |
+|---|---|---|
+| Node.js (기본) | 별도 설정 없음 | 모든 플랫폼에서 즉시 사용 가능, extension embedded runtime과 동일 코드 |
+| Rust (`minitok-mcp-host`) | `minitok.mcpCommand` 설정에서 binary 경로 지정 | 낮은 메모리 사용량, loopback-only HTTP transport 옵션 |
+
+Rust runtime을 선택할 때는 `minitok-mcp-host --stdio` 또는 `minitok-mcp-host --http --port 4578`을 사용한다. `--http` 모드는 `127.0.0.1` loopback에만 바인딩되며 외부 네트워크에서 접근할 수 없다.
+
+## MCP Scope 표
+
+MCP 도구는 scope에 따라 호출 가능 여부가 결정된다. Extension의 기본 onboarding은 `read` scope만 설정한다.
+
+| Scope | 허용 도구 범위 | Extension 기본값 |
+|---|---|---|
+| `read` | 상태 조회, evidence 읽기, compact context | ✅ 기본 |
+| `write` | 파일 변경, checkpoint 생성 | ❌ 비활성 |
+| `verify_exec` | `VERIFY_CMD` 실행, 검증 게이트 | ❌ 비활성 |
+| `auto_accept` | 승인 자동 부여 (위험) | ❌ 비활성 |
+| `unrestricted_autonomous` | 자율 실행, capability allowlist 필요 | ❌ 비활성 |
+| `unrestricted_general_autonomous` | 자연어 목표 해석 및 자율 실행 | ❌ 비활성 |
+
+`write` 이상의 scope는 작업 요구사항에 따라 명시적으로 추가하고, 작업 완료 후 `read`로 되돌린다. `unrestricted_*` scope는 `goal.unrestricted.enabled` 또는 `goal.unrestricted_general.enabled`가 `true`이고 capability allowlist가 충족된 경우에만 효과적이다.
+
 
 ## Phase 14: General Autonomous 운영 Runbook
 

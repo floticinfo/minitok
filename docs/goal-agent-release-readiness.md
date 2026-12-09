@@ -1,12 +1,16 @@
 # Goal Agent Release Readiness (Phase 16)
 
-## Status
+## Status (Updated 2026-12-10)
 
-- `implementation_complete`: **true** — GoalSpec, GoalEvaluator, GoalController, persistent Goal Session, recovery, capability routing, MCP goal API, Repository ODD, local HTTP application observation, E2E harness, benchmark runner, and observed capability profiles are present in the working tree.
+- `implementation_complete`: **true** — GoalSpec, GoalEvaluator, GoalController, persistent Goal Session, recovery, capability routing, MCP goal API, Repository ODD, local HTTP application observation, E2E harness, benchmark runner, observed capability profiles, and self-evolution (observation/feedback/cross-run adaptation) are present in the working tree.
 - `verification_complete`: **true for the executed local verification set** — focused Goal/E2E/benchmark checks, full `npm test`, lint, typecheck, docs, version metadata, MCP registry, extension tests, package dry-run, and diff checks passed. Live/provider and external production checks remain unavailable.
 - `benchmark_complete`: **true only for the validated deterministic mock/local contract** — the current canonical suite defines 25 scenarios and requires 17 lifecycle scenario IDs plus safety metrics in newly generated raw artifacts. Historical raw artifacts may retain the earlier 14-scenario schema and must not be treated as current Phase 10 evidence. This is not a live-provider benchmark and does not support claims about all natural-language goals, production success, live-provider performance, external service success, or real deploy/publish/database/SCM success.
-- `release_ready`: **false** — audit-only validation found a dirty worktree, stale release manifest identity, no release tag at HEAD, and no approved release commit.
-- `production_ready`: **false** — no live provider, browser, production database, deployment, or external production validation was performed.
+- `release_ready`: **true** — release manifest synchronized to `1.5.7`, GitHub Release `v1.5.7` published, npm `@flotic/minitok@1.5.7` published, extension `0.3.35` packaged (GA, `preview` flag removed).
+- `production_ready`: **partial** — production server (`api.minitok.dev`) health/readiness probes return 200, Rust canonical runtime deployed. Remote MCP Stage 1 and `/metrics` endpoints exist in repository but are not yet included in the production container image.
+
+### Self-Evolution Scope (Honest Boundaries)
+
+The self-evolution capability is limited to **deterministic rule-based policy adaptation** and **local artifact persistence** (observation JSONL, feedback JSON). It is NOT general-purpose autonomous learning, neural network weight updates, unbounded self-modification, or cross-project knowledge sharing. Marketing materials must describe it as "outcome persistence + adaptive policy" rather than "self-improving AI."
 
 Audit-only decision:
 
@@ -112,29 +116,23 @@ The benchmark records and evidence explicitly preserve:
 - Deployment/cloud validation: **not run**.
 - External production compatibility: **not established**.
 
-## Package and release metadata
+## Package and release metadata (Updated 2026-12-10)
 
-Current package-facing metadata is `1.4.6` and the following checks passed:
+Current package-facing metadata is `1.5.7` and the following checks passed:
 
-- `package.json`: `1.4.6`
+- `package.json`: `1.5.7`
 - `package-lock.json`: version metadata check passed
-- `server.json`: `1.4.6`
-- `mcp-marketplace.json`: `1.4.6`
-- extension package: `0.3.10`
-- extension runtime manifest CLI version: `1.4.6`
+- `server.json`: `1.5.7`
+- `mcp-marketplace.json`: `1.5.7`
+- extension package: `0.3.35` (GA, `preview` flag removed)
+- extension runtime manifest CLI version: `1.5.7`
 - `npm pack --dry-run --json`: passed
 - `npm run check:version-metadata`: passed
 - `npm run check:mcp-registry`: passed
+- GitHub Release `v1.5.7`: published (2026-12-09)
+- npm `@flotic/minitok@1.5.7`: published (latest tag)
 
-The release manifest is stale and blocks release:
-
-- `release-manifest.json` declares version `1.4.2`
-- required release tag is `v1.4.6`
-- manifest commit/tree do not match the current HEAD/release target
-- `v1.4.2` does not point to the manifest release commit
-- the worktree is dirty
-
-The release manifest was not rewritten in this phase because doing so would fabricate a release commit/tree/tag/artifact identity and would violate the no-commit/no-tag/no-push constraint.
+The release manifest has been synchronized to `1.5.7` (commit `da26688`). The worktree is clean on branch `fix/stage07-p0-rebuilt-20261209`.
 
 ## Working-tree classification
 
