@@ -26,6 +26,8 @@ const { KnowledgeStore } = require("../evolution/knowledge");
 const { analyzeFailurePatterns, FailureAnalyzer } = require("../evolution/analyzer");
 const { recommendPolicy, EscalationEngine } = require("../evolution/policy");
 const { uploadEvolutionOutcome } = require("../evolution/upload");
+const { ObservationRecorder } = require("../evolution/observation");
+const { FeedbackRecorder } = require("../evolution/feedback");
 const { authorizeEntitlement } = require("../entitlement/policy");
 const { consumeTrialRun } = require("../entitlement/online");
 const { EntitlementStore } = require("../entitlement/store");
@@ -568,21 +570,41 @@ async function runPipelineInWorkspace(task, opts = {}) {
 
   // Self-evolution: adapt policy from past outcomes
   const knowledgeStore = new KnowledgeStore(opts.knowledgePath);
+  const observationRecorder = new ObservationRecorder(opts.approvalRoot || repoRoot, opts.runId);
+  observationRecorder.initialize();
+  const feedbackRecorder = new FeedbackRecorder(opts.approvalRoot || repoRoot);
+  const baseMaxCyclesSetting = Number.isFinite(maxCycles) ? maxCycles : hardCycleLimit;
   let adaptedMaxCycles = Math.min(maxCycles, hardCycleLimit);
+  let adaptationReasons = [];
   if (knowledgeStore.size > 0) {
     const patterns = analyzeFailurePatterns(knowledgeStore.getAll());
     if (patterns.patterns.length > 0) {
       const { recommended, reasons } = recommendPolicy(patterns.patterns, {
-        max_cycles: Number.isFinite(maxCycles) ? maxCycles : hardCycleLimit,
+        max_cycles: baseMaxCyclesSetting,
       });
       if (reasons.length > 0) {
         console.log("  Adaptive policy:");
         reasons.forEach(r => console.log(`     - ${r}`));
         adaptedMaxCycles = recommended.max_cycles;
+        adaptationReasons = reasons;
+        observationRecorder.append({
+          cycle: 0,
+          stage: "adaptation",
+          action: "policy_adjusted",
+          base_policy: { max_cycles: baseMaxCyclesSetting },
+          adapted_policy: { max_cycles: adaptedMaxCycles },
+          reasons,
+          status: "ok",
+        });
       }
     }
   }
   results.evolution.knowledge_size = knowledgeStore.size;
+  results.evolution.policy_snapshot = {
+    base: { max_cycles: baseMaxCyclesSetting },
+    applied: { max_cycles: adaptedMaxCycles },
+    reasons: adaptationReasons,
+  };
 
   // Graceful shutdown on SIGINT/SIGTERM
   let _abortRequested = false;
@@ -672,6 +694,17 @@ async function runPipelineInWorkspace(task, opts = {}) {
     addCost("plan", planResult.tokens);
     opts.onProgress?.({ phase: "plan", state: "completed", cycle, tokens: planResult.tokens, total_tokens: results.totalTokens, total_cost: results.totalCost });
     console.log(`     Plan: ${planResult.plan.error ? "ERROR: " + planResult.plan.error : "OK: " + (planResult.plan.steps?.length || 0) + " steps"}`);
+    observationRecorder.append({
+      cycle,
+      stage: "plan",
+      action: "model_response",
+      provider: roleProviders.plan?.name || null,
+      model: planResult.model || null,
+      input_tokens: planResult.tokens?.input || 0,
+      output_tokens: planResult.tokens?.output || 0,
+      step_count: Array.isArray(planResult.plan.steps) ? planResult.plan.steps.length : 0,
+      status: planResult.plan.error ? "invalid" : "ok",
+    });
 
     if (planResult.plan.error) {
       const _pfCat = failureAnalyzer.categorize(planResult.plan.error || "");
@@ -691,6 +724,18 @@ async function runPipelineInWorkspace(task, opts = {}) {
     results.totalTokens.output += implResult.tokens?.output || 0;
     addCost("work", implResult.tokens);
     opts.onProgress?.({ phase: "work", state: "completed", cycle, tokens: implResult.tokens, total_tokens: results.totalTokens, total_cost: results.totalCost });
+    observationRecorder.append({
+      cycle,
+      stage: "work",
+      action: "model_response",
+      provider: roleProviders.work?.name || null,
+      model: implResult.model || null,
+      input_tokens: implResult.tokens?.input || 0,
+      output_tokens: implResult.tokens?.output || 0,
+      change_count: Array.isArray(implResult.changes?.changes) ? implResult.changes.changes.length : 0,
+      files: (implResult.changes?.changes || []).map(c => c.file).filter(Boolean),
+      status: implResult.changes?.error ? "invalid" : "ok",
+    });
 
     if (implResult.changes.error) {
       console.log(`     Implement: ERROR: ${implResult.changes.error}`);
@@ -743,6 +788,14 @@ async function runPipelineInWorkspace(task, opts = {}) {
         ? await verifyCommandAsync(repoRoot, { script_path: config.validation?.script_path, timeout_ms: config.validation?.timeout_ms, environment_allowlist: config.validation?.environment_allowlist })
         : { passed: true, evidence: { status: "skipped", command: "validation.enabled=false", output: "Verification command skipped by configuration." } };
     opts.onProgress?.({ phase: "verify", state: "completed", cycle, passed: checkResult.passed, total_tokens: results.totalTokens, total_cost: results.totalCost });
+    observationRecorder.append({
+      cycle,
+      stage: "verification",
+      action: "gate_result",
+      command: checkResult.evidence?.command || null,
+      exit_code: checkResult.evidence?.exit_code ?? null,
+      status: checkResult.passed ? "ok" : "failed",
+    });
 
     // Phase 5: Review
     opts.onProgress?.({ phase: "review", state: "started", cycle });
@@ -752,6 +805,16 @@ async function runPipelineInWorkspace(task, opts = {}) {
     results.totalTokens.output += verifyResult.tokens?.output || 0;
     addCost("review", verifyResult.tokens);
     opts.onProgress?.({ phase: "review", state: "completed", cycle, tokens: verifyResult.tokens, total_tokens: results.totalTokens, total_cost: results.totalCost });
+    observationRecorder.append({
+      cycle,
+      stage: "review",
+      action: "model_response",
+      provider: roleProviders.review?.name || null,
+      model: verifyResult.model || null,
+      verdict: verifyResult.review?.verdict || "UNKNOWN",
+      confidence: verifyResult.review?.confidence ?? null,
+      status: verifyResult.review?.verdict === "APPROVE" ? "ok" : "rejected",
+    });
     const reviewVerdict = verifyResult.review.verdict || "UNKNOWN";
     const checkPassed = checkResult.passed;
     // validation.confidence_threshold was documented and unused. It is applied
@@ -911,8 +974,43 @@ async function runPipelineInWorkspace(task, opts = {}) {
     files_changed: filesChanged,
     failure_category: lastFailureCategory,
      summary: `${results.cycles.length} cycles, ${runStatus} (last cycle: ${lastCycleStatus || "none"})`,
+     policy_snapshot: results.evolution.policy_snapshot,
    }));
   results.evolution.knowledge_size = knowledgeStore.size;
+
+  // Record feedback artifact (CV-82 FEEDBACK) after this run is recorded so
+  // recommendPolicy sees the current outcome. applied_to_next_run is honestly
+  // false here: only Run B's policy_snapshot can prove the recommendation was
+  // consumed.
+  let feedbackFile = null;
+  try {
+    const feedbackPatterns = analyzeFailurePatterns(knowledgeStore.recent(20));
+    const nextRec = recommendPolicy(feedbackPatterns.patterns, results.evolution.policy_snapshot.applied || {});
+    const lastEvidenceStatus = results.cycles.at(-1)?.evidence?.status || null;
+    feedbackFile = feedbackRecorder.record({
+      run_id: opts.runId,
+      status: runStatus === "success" ? "success" : "failure",
+      failure_category: lastFailureCategory || null,
+      failure_stage: lastEvidenceStatus,
+      summary: `${results.cycles.length} cycles, ${runStatus} (last cycle: ${lastCycleStatus || "none"})`,
+      repair_action: nextRec.reasons.length > 0 ? nextRec.reasons.join("; ") : null,
+      applied_to_next_run: false,
+      patterns: feedbackPatterns.patterns,
+      policy_recommendation: nextRec,
+      observation_file: observationRecorder.runFilePath,
+      observation_hash: observationRecorder.hash(),
+    });
+  } catch (feedbackErr) {
+    console.warn(`Warning: Could not record feedback artifact: ${feedbackErr.message}`);
+  }
+  observationRecorder.append({
+    cycle: results.cycles.length,
+    stage: "run_complete",
+    action: "outcome_recorded",
+    status: runStatus,
+    observation_count: observationRecorder.count,
+    duration_ms: elapsed,
+  });
 
   // M14: Attempt evolution upload (non-blocking, errors swallowed).
   // Only sanitized telemetry is sent — never goal/summary/project data.
@@ -981,6 +1079,10 @@ async function runPipelineInWorkspace(task, opts = {}) {
       human_escalation_required: results.human_escalation_required,
       last_cycle_evidence_id: results.last_cycle_evidence_id,
       outcome: success ? "success" : approved ? "approved-not-merged" : lastCycleStatus === "verification_failed" ? "verification-failed" : "failure",
+      policy_snapshot: results.evolution.policy_snapshot,
+      observation_file: observationRecorder.runFilePath,
+      observation_hash: observationRecorder.hash(),
+      feedback_file: feedbackFile,
     }, { evidencePath: opts.evidencePath });
   } catch (error) {
     console.warn(`Warning: Could not save run evidence: ${error.message}`);

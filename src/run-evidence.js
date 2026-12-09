@@ -188,6 +188,9 @@ function normalizeEvidence(input) {
     recoverable: input.recoverable ?? null,
     human_escalation_required: input.human_escalation_required ?? null,
     last_cycle_evidence_id: input.last_cycle_evidence_id || null,
+    policy_snapshot: input.policy_snapshot || null,
+    observation_file: typeof input.observation_file === "string" ? input.observation_file : null,
+    observation_hash: typeof input.observation_hash === "string" ? input.observation_hash : null,
     cycles: Array.isArray(input.cycles) ? input.cycles.map(normalizeCycleEvidence) : [],
     cycle_evidence: Array.isArray(input.cycle_evidence)
       ? input.cycle_evidence.map(normalizeCycleEvidence)
