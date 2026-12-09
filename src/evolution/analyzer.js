@@ -23,9 +23,9 @@ const _LOW_SUCCESS_RATE = 0.5;
 const _CATEGORY_KEYWORDS = {
   type_error: ["mypy", "tsc", "ts23", "ts24", "ts25", "ts27", "ts28", "incompatible type", "incompatible return", "not assignable", "no overload", "does not exist on type", "argument of type", "expected type", "cannot find name"],
   lint: ["lint", "eslint", "style", "format"],
+  syntax: ["syntax", "parse", "unexpected token"],
   test: ["test", "assertion", "expect", "assert"],
   validation: ["validation", "schema", "type", "typecheck"],
-  syntax: ["syntax", "parse", "unexpected token"],
   import: ["import", "require", "module not found", "cannot find module"],
   timeout: ["timeout", "timed out", "deadline exceeded"],
   api_error: ["api", "rate limit", "429", "500", "503"],
