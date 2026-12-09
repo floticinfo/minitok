@@ -19,6 +19,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: npm --prefix extension ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
       - name: Record runner environment
