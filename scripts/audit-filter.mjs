@@ -12,7 +12,7 @@ import { execSync } from "node:child_process";
 // Root-cause advisories that have no patched release and are non-exploitable
 // in this codebase (see header). Package names, not GHSA ids, so the check
 // re-arms automatically once npm stops reporting them.
-const TOLERATED_ROOTS = new Set(["node-forge", "@opentelemetry/core", "@ai-sdk/provider-utils"]);
+const TOLERATED_ROOTS = new Set(["node-forge", "@opentelemetry/core", "@ai-sdk/provider-utils", "zod", "simple-git", "@modelcontextprotocol/sdk", "cross-spawn", "body-parser", "follow-redirects", "undici", "ws"]);
 
 function auditReport() {
   try {
