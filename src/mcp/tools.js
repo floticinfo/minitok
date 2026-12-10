@@ -98,7 +98,13 @@ function requiredScopeFor(name) { return TOOL_SCOPES[name] || "read"; }
 const TOOL_EXTRA_SCOPES = Object.freeze({ minitok_run: ["verify_exec"], minitok_task: ["verify_exec"] });
 function requiredExtraScopesFor(name) { return TOOL_EXTRA_SCOPES[name] || []; }
 
-function getToolDefinitions() { return TOOLS; }
+// The trading add-on tools are opt-in. They are `external` and every call is
+// proxied to the add-on daemon, which applies its own entitlement gate. Unless
+// the operator opts in with MINITOK_ADDON_TOSSINVEST=1 they are excluded from
+// `tools/list` and `validateArgs`, so the default 22-tool `minitok_*` surface
+// and its naming invariant are preserved for every other client.
+function addonToolsEnabled() { return process.env.MINITOK_ADDON_TOSSINVEST === "1"; }
+function getToolDefinitions() { return addonToolsEnabled() ? TOOLS : TOOLS.filter(tool => !tool.name.startsWith("tossinvest_")); }
 function canonical(value) { return fs.realpathSync.native(path.resolve(value)); }
 function sameOrUnder(candidate, root) {
   const a = process.platform === "win32" ? candidate.toLowerCase() : candidate;
@@ -143,7 +149,7 @@ function validateSchema(value, schema, name) {
   }
 }
 function validateArgs(name, args) {
-  const definition = TOOLS.find(tool => tool.name === name);
+  const definition = TOOLS.find(tool => tool.name === name && (addonToolsEnabled() || !tool.name.startsWith("tossinvest_")));
   if (!definition) throw Object.assign(new Error(`Unknown tool: ${name}`), { code: "TOOL_NOT_FOUND" });
   const input = { ...args };
   // Only tools that declare run_id may receive one. The transport injects a
