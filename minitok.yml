@@ -2,17 +2,8 @@ project:
   name: example-project
   stack: node
 
-default_provider: piramyd
+default_provider: openai
 providers:
-  # piramyd — OpenAI-compatible gateway (deepseek-v4.1-flash-ultrafast)
-  piramyd:
-    base_url: https://api.piramyd.cloud/v1
-    api_key_env: PIRAMYD_API_KEY
-    model: deepseek-v4.1-flash-ultrafast
-  # Kept so switching back is a one-line change. The Anthropic key on this
-  # machine currently returns 401 — renew it with `minitok auth login anthropic`
-  # or by exporting ANTHROPIC_API_KEY, then set default_provider/roles back to
-  # anthropic.
   anthropic:
     api_key_env: ANTHROPIC_API_KEY
     model: claude-sonnet-4-20250514
@@ -21,10 +12,10 @@ providers:
     model: gpt-5.6-terra
 
 roles:
-  intel: { provider: piramyd }
-  plan: { provider: piramyd }
-  work: { provider: piramyd }
-  review: { provider: piramyd }
+  intel: { provider: openai }
+  plan: { provider: openai }
+  work: { provider: openai }
+  review: { provider: openai }
 
 execution:
   max_retries: 3
