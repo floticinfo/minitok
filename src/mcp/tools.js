@@ -86,9 +86,15 @@ const TOOL_SCOPES = Object.freeze({
   minitok_goal_pause: "write",
   minitok_goal_resume: "write",
   minitok_goal_cancel: "write",
-  tossinvest_escalate: "write",
 });
-function requiredScopeFor(name) { return TOOL_SCOPES[name] || "read"; }
+function requiredScopeFor(name) {
+  // The add-on escalation tool is a writer, but it is only advertised when
+  // MINITOK_ADDON_TOSSINVEST=1. Keep it out of the base scope map so the
+  // declared write set matches the gated default surface, while still
+  // requiring write whenever the tool is actually present.
+  if (name === "tossinvest_escalate") return "write";
+  return TOOL_SCOPES[name] || "read";
+}
 
 // Running the pipeline executes the repository's own verification script
 // (validation.script_path / VERIFY_CMD.*) with the operator's account, so an MCP
