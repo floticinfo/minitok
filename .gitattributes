@@ -1,2 +1,4 @@
-# Normalize line endings for build artifacts to prevent dirty state on Windows
+* text=auto eol=lf
+.gitattributes text eol=lf
+extension/package-lock.json text eol=lf
 extension/dist/** text eol=lf
