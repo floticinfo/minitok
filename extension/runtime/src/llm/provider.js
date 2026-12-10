@@ -569,7 +569,9 @@ function _countTokens(u) {
 class CustomProvider extends LLMProvider {
   constructor(config = {}) {
     super(config._name || "custom", config);
-    this.apiKey = config.api_key || "";
+    // Resolve api_key_env (e.g. PIRAMYD_API_KEY) when api_key is not set
+    // directly. This mirrors how Anthropic/OpenAI providers read their env.
+    this.apiKey = config.api_key || (config.api_key_env ? (process.env[config.api_key_env] || "") : "") || "";
     this.baseUrl = config.base_url ? validateCustomEndpoint(config.base_url, { allowInsecureLocalEndpoint: config.allow_insecure_local_endpoint === true || config._name && config._name !== "custom" }) : "";
     this.models = config.models || [];
     this.responseApi = config.response_api || "chat_completions";
