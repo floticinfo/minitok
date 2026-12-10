@@ -1,0 +1,2 @@
+# Normalize line endings for build artifacts to prevent dirty state on Windows
+extension/dist/** text eol=lf
