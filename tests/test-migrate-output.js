@@ -24,12 +24,25 @@ function initRepo() {
 
 function isolateHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "minitok-migrate-home-"));
-  const previous = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  // loadConfig() merges a user global config from a platform-specific path:
+  // %APPDATA% on Windows, $XDG_CONFIG_HOME / ~/.config elsewhere, plus
+  // ~/.minitok. Overriding only USERPROFILE/HOME left the Windows %APPDATA%
+  // path pointing at the developer's real global config, so a personal
+  // default_provider leaked into this hermetic test. Redirect every candidate
+  // under the temp home so the migrated config resolves solely through the
+  // built-in adapter.
+  const keys = ["USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"];
+  const previous = {};
+  for (const key of keys) previous[key] = process.env[key];
   process.env.USERPROFILE = home;
   process.env.HOME = home;
+  process.env.APPDATA = path.join(home, "AppData", "Roaming");
+  process.env.LOCALAPPDATA = path.join(home, "AppData", "Local");
+  process.env.XDG_CONFIG_HOME = path.join(home, ".config");
   return () => {
-    if (previous.USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = previous.USERPROFILE;
-    if (previous.HOME === undefined) delete process.env.HOME; else process.env.HOME = previous.HOME;
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
     fs.rmSync(home, { recursive: true, force: true });
   };
 }
