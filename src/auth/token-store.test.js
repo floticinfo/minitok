@@ -85,6 +85,10 @@ describe("token store: read cache", () => {
     const store = tempStore();
     const reads = { count: 0 };
     store._keychainLoad = () => { reads.count += 1; return { access_token: "token", expires_at: new Date(Date.now() + 600000).toISOString() }; };
+    // Force the file fallback: a real keychain write reads back through the
+    // counting _keychainLoad on platforms where the OS keychain succeeds, which
+    // made the expected read count depend on the runner's keychain state.
+    store._keychainSave = () => false;
     return { store, reads };
   }
 

@@ -45,7 +45,7 @@ describe("F1: Workspace", () => {
     assert.equal(fs.existsSync(lockPath), true, "a fresh unreadable lock must survive");
     clean(d);
   });
-  it("repoRoot", () => { assert.equal(wm.repositoryRoot, null); const d = tmpDir(); fs.writeFileSync(p.join(d, "a.txt"), ""); wm.add("r", d); wm.use("r"); assert.equal(wm.repositoryRoot, p.resolve(d)); clean(d); });
+  it("repoRoot", () => { assert.equal(wm.repositoryRoot, null); const d = tmpDir(); fs.writeFileSync(p.join(d, "a.txt"), ""); wm.add("r", d); wm.use("r"); assert.equal(wm.repositoryRoot, fs.realpathSync(d)); clean(d); });
 });
 
 describe("F2: LLM Providers", () => {

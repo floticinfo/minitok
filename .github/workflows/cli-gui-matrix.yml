@@ -29,6 +29,14 @@ jobs:
           uname -a >> runner-${{ matrix.os }}-${{ matrix.node }}.txt || ver >> runner-${{ matrix.os }}-${{ matrix.node }}.txt
       - run: npm run test:pty
       - run: node --test tests/test-cli-terminal-matrix.js tests/test-cli-gui-e2e.js tests/test-mcp-compatibility.js
+      # tests/test-readiness-checks.js inspects the packaged VSIX and the
+      # artifact-report module loads JSZip from the extension's dependency tree.
+      # A clean checkout has neither (extension/artifacts and node_modules are
+      # gitignored), so build them before the full suite.
+      - name: Install extension dependencies
+        run: npm ci --prefix extension
+      - name: Package extension VSIX for readiness checks
+        run: node scripts/package-extension.mjs
       - run: npm test > "test-results-${{ matrix.os }}-${{ matrix.node }}.log" 2>&1
       - name: Write matrix summary
         if: always()
